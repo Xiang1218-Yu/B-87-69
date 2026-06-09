@@ -97,6 +97,41 @@ app.whenReady().then(() => {
         }
     });
 
+    ipcMain.handle('list-dir-recursive', async (_event, dirPath) => {
+        try {
+            const readDirRecursive = async (currentPath: string): Promise<any[]> => {
+                const files = await fs.promises.readdir(currentPath, { withFileTypes: true });
+                const result = [];
+                
+                for (const file of files) {
+                    const filePath = path.join(currentPath, file.name);
+                    const fileItem = {
+                        name: file.name,
+                        isDirectory: file.isDirectory(),
+                        path: filePath
+                    };
+                    
+                    if (file.isDirectory()) {
+                        try {
+                            fileItem.children = await readDirRecursive(filePath);
+                        } catch (e) {
+                            fileItem.children = [];
+                        }
+                    }
+                    
+                    result.push(fileItem);
+                }
+                
+                return result;
+            };
+            
+            return await readDirRecursive(dirPath);
+        } catch (error) {
+           console.error('Error listing dir recursive:', error);
+           throw error;
+        }
+    });
+
     ipcMain.handle('get-app-path', async () => {
         return app.getPath('documents');
     });

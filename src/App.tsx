@@ -11,22 +11,26 @@ const { Header, Sider, Content } = Layout;
 const { TextArea } = Input;
 const { DirectoryTree } = Tree;
 
+interface TreeNodeData {
+  title: string;
+  key: string;
+  isLeaf: boolean;
+  icon: React.ReactNode;
+  children?: TreeNodeData[];
+  isLoaded?: boolean;
+}
+
 const App: React.FC = () => {
-  const [files, setFiles] = useState<FileItem[]>([]);
+  const [fileTree, setFileTree] = useState<FileItem[]>([]);
   const [content, setContent] = useState<string>('');
   const [currentFile, setCurrentFile] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string>('Untitled');
 
   useEffect(() => {
-    // Initial load - maybe load a default directory or ask user?
-    // For now, let's try to list the current directory or home (needs proper path from main process)
-    // Actually, we can just start empty and let user "Open Folder" (implementation TBD)
-    // But for this MVP, let's load the current working directory from where the app launched
-    // We can ask the main process for the CWD using a new IPC or just pass it in list-dir
     const init = async () => {
         try {
             const defaultPath = await window.ipcRenderer.invoke('get-app-path');
-            listDir(defaultPath);
+            loadRootDirectory(defaultPath);
         } catch (e) {
             console.error('Failed to get default path', e);
         }
@@ -34,15 +38,20 @@ const App: React.FC = () => {
     init(); 
   }, []);
 
-  const listDir = async (path: string) => {
+  const loadDirectory = async (dirPath: string): Promise<FileItem[]> => {
     try {
-        const fileList = await window.ipcRenderer.invoke('list-dir', path);
-        setFiles(fileList);
-        // setCurrentPath(path);
+        const fileList = await window.ipcRenderer.invoke('list-dir', dirPath);
+        return fileList;
     } catch (e) {
         message.error('Failed to load directory');
         console.error(e);
+        return [];
     }
+  };
+
+  const loadRootDirectory = async (dirPath: string) => {
+    const fileList = await loadDirectory(dirPath);
+    setFileTree(fileList);
   };
 
   const loadFile = async (filePath: string) => {
@@ -50,15 +59,10 @@ const App: React.FC = () => {
           const fileContent = await window.ipcRenderer.invoke('read-file', filePath);
           setContent(fileContent);
           setCurrentFile(filePath);
-          // Set filename from path, e.g. /path/to/foo.md -> foo.md
-          // Basic split since we might be on windows or mac
-          // Actually let's assume forward slashes or handle both
           const name = filePath.split(/[/\\]/).pop() || 'Untitled';
           setFileName(name);
       } catch {
           message.error('Failed to load file');
-      } finally {
-          // setLoading(false);
       }
   };
 
@@ -70,17 +74,13 @@ const App: React.FC = () => {
               if (savePath) {
                   filePath = savePath;
                   setCurrentFile(filePath);
-                   // Optionally refresh list if in same dir, but tricky without knowing defaults. 
-                   // Let's just save. 
-                   // Ideally we should reload the directory list if the new file is in the current directory.
                    const defaultPath = await window.ipcRenderer.invoke('get-app-path');
-                   listDir(defaultPath); // Quick refresh of documents
+                   loadRootDirectory(defaultPath);
                    
-                   // Update filename state to match saved file
                    const name = filePath.split(/[/\\]/).pop() || fileName;
                    setFileName(name);
               } else {
-                  return; // User cancelled
+                  return;
               }
           } catch (e: any) {
               console.error(e);
@@ -99,51 +99,65 @@ const App: React.FC = () => {
       }
   };
 
+  const convertToTreeData = (items: FileItem[]): TreeNodeData[] => {
+    return items.map(item => ({
+      title: item.name,
+      key: item.path,
+      isLeaf: !item.isDirectory,
+      icon: item.isDirectory ? <FolderOpenOutlined /> : <FileMarkdownOutlined />,
+      children: item.children ? convertToTreeData(item.children) : undefined,
+      isLoaded: !!item.children
+    }));
+  };
+
+  const updateTreeChildren = (
+    tree: FileItem[],
+    targetPath: string,
+    children: FileItem[]
+  ): FileItem[] => {
+    return tree.map(item => {
+      if (item.path === targetPath) {
+        return { ...item, children };
+      }
+      if (item.children) {
+        return {
+          ...item,
+          children: updateTreeChildren(item.children, targetPath, children)
+        };
+      }
+      return item;
+    });
+  };
+
+  const onExpand: DirectoryTreeProps['onExpand'] = async (expandedKeys, info) => {
+    const node = info.node as unknown as TreeNodeData;
+    if (!node.isLeaf && !node.isLoaded) {
+      const dirPath = node.key as string;
+      const children = await loadDirectory(dirPath);
+      setFileTree(prevTree => updateTreeChildren(prevTree, dirPath, children));
+    }
+  };
+
   const onSelect: DirectoryTreeProps['onSelect'] = (_keys, info) => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const node = info.node as any; // Cast to avoid strict type issues with custom data
-    // In our case, we need to map the tree data structure to our file structure
-    // But AntD DirectoryTree expects data in a specific format.
-    // Let's refactor to use a simpler Menu or List for now, or adapt the data.
-    
-    // Actually, let's stick to a simple List/Menu for the first iteration as Tree requires recursive data structure
-    // which list-dir (flat for one level) doesn't fully provide effortlessly without recursion.
-    // But wait, list-dir returns 1 level.
+    const node = info.node as unknown as TreeNodeData;
     if (!node.isLeaf) {
-        // It's a directory, maybe double click to enter?
         return;
     }
-    // It's a file
-    // We need the full path. We can store it in the key.
     loadFile(node.key as string);
   };
 
-  // Adapter for AntD Tree Data
-  const treeData = files.map(file => ({
-      title: file.name,
-      key: file.path,
-      isLeaf: !file.isDirectory,
-      icon: file.isDirectory ? <FolderOpenOutlined /> : <FileMarkdownOutlined />
-  }));
+  const treeData = convertToTreeData(fileTree);
 
   return (
     <Layout style={{ height: '100vh' }}>
       <Sider width={250} theme="light" style={{ borderRight: '1px solid #f0f0f0' }}>
         <div style={{ padding: '16px', fontWeight: 'bold' }}>Files</div>
         <DirectoryTree
-            defaultExpandAll
             onSelect={onSelect}
             treeData={treeData}
-            onExpand={() => {
-                // Handle entering directories if we want deeply nested
-                // For now, assume flat or use list-dir logic to drill down
-                // If we want allow drilling down, we need to fetch children.
-                // Let's keep it simple: single level for now or recursive later.
-                // We'll just show the files in current dir.
-                // Users can only see files in root dir for starts.
-            }}
+            onExpand={onExpand}
         />
-        {files.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No files" />}
+        {fileTree.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No files" />}
       </Sider>
       <Layout style={{ flex: 1, minWidth: 0 }}>
         <Header style={{ background: '#fff', padding: '0 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #f0f0f0' }}>
@@ -168,7 +182,6 @@ const App: React.FC = () => {
                 />
             </div>
             <div style={{ flex: 1, border: '1px solid #d9d9d9', borderRadius: '6px', padding: '12px', overflow: 'auto', height: '100%', minWidth: 0 }}>
-                {/* Simplified Preview - could add react-markdown later */}
                 <div className="markdown-preview">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>
                         {content}
